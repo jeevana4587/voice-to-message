@@ -1,4 +1,6 @@
 **/node_modules
 **/dist
-**/.env
+.env
 .git
+# template is safe to commit
+!.env.example

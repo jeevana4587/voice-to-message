@@ -1,3 +1,5 @@
 node_modules
 dist
 .env
+# template is safe to commit; keep it un-ignored
+!.env.example

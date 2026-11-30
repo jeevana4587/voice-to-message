@@ -3,5 +3,18 @@ services:
     build: .
     ports:
       - "3000:3000"
+    # Keys come only from environment variables (e.g. root `.env`). App still
+    # starts when any are unset; it shows "key not set...". No key is hard-coded.
     environment:
       - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - SARVAM_STT_MODEL=${SARVAM_STT_MODEL:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - LLM_MODEL=${LLM_MODEL:-}
+      # Feature 4 (trust checks): optional model override; if unset, falls back to LLM_MODEL.
+      # Feature 3 (Telugu read-back): Sarvam TTS; no guessing; read-back names which if unset.
+      - SARVAM_TTS_MODEL=${SARVAM_TTS_MODEL:-}
+      - SARVAM_TTS_SPEAKER=${SARVAM_TTS_SPEAKER:-}
+      - READBACK_MAX_PER_HOUR_PER_IP=${READBACK_MAX_PER_HOUR_PER_IP:-5}
+      - READBACK_MAX_PER_DAY=${READBACK_MAX_PER_DAY:-100}
+      # Developer tools: off by default; set ENABLE_DEV_TOOLS=true to enable.
+      - ENABLE_DEV_TOOLS=${ENABLE_DEV_TOOLS:-false}

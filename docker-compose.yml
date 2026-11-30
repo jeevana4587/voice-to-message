@@ -11,6 +11,9 @@ services:
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - LLM_MODEL=${LLM_MODEL:-}
       # Feature 4 (trust checks): optional model override; if unset, falls back to LLM_MODEL.
+      # LLM fallback (Gemini primary; OpenRouter on 502/503/504/429/timeout). Optional; no hard-coded key/model.
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENROUTER_MODEL=${OPENROUTER_MODEL:-}
       # Feature 3 (Telugu read-back): Sarvam TTS; no guessing; read-back names which if unset.
       - SARVAM_TTS_MODEL=${SARVAM_TTS_MODEL:-}
       - SARVAM_TTS_SPEAKER=${SARVAM_TTS_SPEAKER:-}

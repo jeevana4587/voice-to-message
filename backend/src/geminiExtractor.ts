@@ -1,5 +1,6 @@
 import type { AppConfig } from './config';
 import { StepError } from './errors';
+import { llmGenerate, ProviderUnavailableErrorNoFallback } from './llm';
 import {
   GEMINI_RESPONSE_JSON_SCHEMA,
   VoiceMessagePayloadSchema,
@@ -30,18 +31,6 @@ const SYSTEM_INSTRUCTION = [
   'Output ONLY a single JSON object matching the provided schema. No extra text.',
 ].join('\n');
 
-interface GeminiCandidatePart {
-  text?: string;
-}
-
-interface GeminiGenerateContentResponse {
-  candidates?: Array<{
-    content?: {
-      parts?: GeminiCandidatePart[];
-    };
-  }>;
-}
-
 export interface GeminiExtractOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -52,76 +41,33 @@ async function requestStructuredPayload(
   config: AppConfig,
   options: GeminiExtractOptions,
 ): Promise<VoiceMessagePayload | null> {
-  const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(config.llmModel)}:generateContent`;
-
-  // Combine caller abort with our own timeout.
-  const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? LLM_TIMEOUT_MS;
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onAbort = () => controller.abort();
-  if (options.signal) {
-    if (options.signal.aborted) controller.abort();
-    else options.signal.addEventListener('abort', onAbort, { once: true });
-  }
-
-  let response: Response;
+  let rawText: string | null;
   try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': config.geminiApiKey,
+    const result = await llmGenerate(
+      {
+        system: SYSTEM_INSTRUCTION,
+        user: JSON.stringify({ transcript }),
+        jsonSchema: GEMINI_RESPONSE_JSON_SCHEMA,
+        mimeType: 'application/json',
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        geminiModel: config.llmModel,
       },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: SYSTEM_INSTRUCTION }],
-        },
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: JSON.stringify({ transcript }) }],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseJsonSchema: GEMINI_RESPONSE_JSON_SCHEMA,
-        },
-      }),
-      signal: controller.signal,
-    });
-  } catch {
-    throw new StepError('payload extraction', 'Payload extraction failed.');
-  } finally {
-    clearTimeout(timer);
-    if (options.signal) options.signal.removeEventListener('abort', onAbort);
-  }
-
-  if (!response.ok) {
+      config.geminiApiKey,
+    );
+    rawText = result.rawText ? result.rawText.trim() : null;
+  } catch (err) {
+    if (err instanceof ProviderUnavailableErrorNoFallback) {
+      throw new StepError('payload extraction', 'Payload extraction failed.');
+    }
+    // both providers failed -> proper error, no crash
     throw new StepError('payload extraction', 'Payload extraction failed.');
   }
 
-  let body: GeminiGenerateContentResponse;
-  try {
-    body = (await response.json()) as GeminiGenerateContentResponse;
-  } catch {
-    return null;
-  }
-
-  const rawText = body.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text ?? '')
-    .join('')
-    .trim();
-
-  if (!rawText) {
-    return null;
-  }
+  if (!rawText) return null;
 
   let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(rawText);
-  } catch {
-    return null;
-  }
+  try { parsedJson = JSON.parse(rawText); } catch { return null; }
 
   // Correction: output language is ALWAYS English. Force before validation.
   if (parsedJson && typeof parsedJson === 'object' && 'instruction' in parsedJson) {

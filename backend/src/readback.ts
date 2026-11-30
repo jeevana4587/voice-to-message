@@ -1,5 +1,6 @@
 import type { AppConfig } from './config';
 import { StepError } from './errors';
+import { llmGenerate } from './llm';
 import { checkTeluguReadback } from './teluguCheck';
 
 /**
@@ -8,7 +9,6 @@ import { checkTeluguReadback } from './teluguCheck';
  * NOT a new Sarvam call. Plain spoken Telugu + common English mixed.
  */
 
-const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const READBACK_TIMEOUT_MS = 20_000;
 export const MAX_READBACK_CHARS = 500;
 
@@ -23,11 +23,6 @@ const SYSTEM_INSTRUCTION = [
   `Stay under ${MAX_READBACK_CHARS} characters.`,
 ].join('\n');
 
-interface GeminiCandidatePart { text?: string }
-interface GeminiGenerateContentResponse {
-  candidates?: Array<{ content?: { parts?: GeminiCandidatePart[] } }>;
-}
-
 function normalize(text: string): string {
   return text
     .trim()
@@ -39,37 +34,26 @@ function normalize(text: string): string {
 }
 
 async function requestReadback(english: string, config: AppConfig, signal?: AbortSignal): Promise<string | null> {
-  const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(config.llmModel)}:generateContent`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), READBACK_TIMEOUT_MS);
-  const onAbort = () => controller.abort();
-  if (signal) { if (signal.aborted) controller.abort(); else signal.addEventListener('abort', onAbort, { once: true }); }
-
-  let response: Response;
+  let raw: string | null;
   try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.geminiApiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-        contents: [{ role: 'user', parts: [{ text: JSON.stringify({ english }) }] }], // data only
-        generationConfig: { responseMimeType: 'text/plain', temperature: 0.3 },
-      }),
-      signal: controller.signal,
-    });
+    const result = await llmGenerate(
+      {
+        system: SYSTEM_INSTRUCTION,
+        user: JSON.stringify({ english }), // data only
+        mimeType: 'text/plain',
+        temperature: 0.3,
+        timeoutMs: READBACK_TIMEOUT_MS,
+        signal,
+        geminiModel: config.llmModel,
+      },
+      config.geminiApiKey,
+    );
+    raw = result.rawText ? result.rawText.trim() : null;
   } catch {
+    // both providers failed -> proper error
     throw new StepError('message writing', 'Read-back writing failed.');
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onAbort);
   }
 
-  if (!response.ok) throw new StepError('message writing', 'Read-back writing failed.');
-
-  let body: GeminiGenerateContentResponse;
-  try { body = (await response.json()) as GeminiGenerateContentResponse; } catch { return null; }
-
-  const raw = body.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('').trim();
   if (!raw) return null;
   return normalize(raw);
 }

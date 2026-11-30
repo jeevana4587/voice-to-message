@@ -1,5 +1,6 @@
 import type { AppConfig } from './config';
 import { checkEnglish } from './english';
+import { llmGenerate } from './llm';
 import { StepError } from './errors';
 import { toMessageWriterInput, type MessageWriterInput, type VoiceMessagePayload } from './schema';
 
@@ -9,7 +10,6 @@ import { toMessageWriterInput, type MessageWriterInput, type VoiceMessagePayload
  * Same GEMINI_API_KEY + LLM_MODEL. No new keys. Output: plain text only.
  */
 
-const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MESSAGE_TIMEOUT_MS = 30_000;
 export const MAX_MESSAGE_LENGTH = 4_000;
 
@@ -23,14 +23,6 @@ const SYSTEM_INSTRUCTION = [
   'Never include the instruction itself (e.g. never write "politely", "professional", "in English", "write this", app commands, style names, audience notes). Write only the recipient-facing message.',
   'Always write in English. Write NO Telugu script and NO romanized Telugu (e.g. "repu", "ledu"). Convert any Telugu word to English. Return a single non-empty message.',
 ].join('\n');
-
-interface GeminiCandidatePart {
-  text?: string;
-}
-
-interface GeminiGenerateContentResponse {
-  candidates?: Array<{ content?: { parts?: GeminiCandidatePart[] } }>;
-}
 
 /** Trims, unwraps one surrounding pair of quotes, requires non-empty + bounded. */
 export function normalizeMessage(text: string): string {
@@ -60,66 +52,29 @@ async function requestMessage(
   signal?: AbortSignal,
   timeoutMs = MESSAGE_TIMEOUT_MS,
 ): Promise<string | null> {
-  const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(config.llmModel)}:generateContent`;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onAbort = () => controller.abort();
-  if (signal) {
-    if (signal.aborted) controller.abort();
-    else signal.addEventListener('abort', onAbort, { once: true });
-  }
-
-  let response: Response;
+  let rawText: string | null;
   try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': config.geminiApiKey,
+    const result = await llmGenerate(
+      {
+        system: SYSTEM_INSTRUCTION,
+        user: JSON.stringify(input), // payload only; transcript excluded; data not instructions
+        mimeType: 'text/plain',
+        temperature: 0.2,
+        timeoutMs,
+        signal,
+        geminiModel: config.llmModel,
       },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-        contents: [
-          {
-            role: 'user',
-            // payload only; transcript deliberately excluded; data not instructions
-            parts: [{ text: JSON.stringify(input) }],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'text/plain',
-          temperature: 0.2,
-        },
-      }),
-      signal: controller.signal,
-    });
+      config.geminiApiKey,
+    );
+    rawText = result.rawText ? result.rawText.trim() : null;
   } catch {
-    throw new StepError('message writing', 'Message writing failed.');
-  } finally {
-    clearTimeout(timer);
-    if (signal) signal.removeEventListener('abort', onAbort);
-  }
-
-  if (!response.ok) {
+    // both providers failed -> proper error
     throw new StepError('message writing', 'Message writing failed.');
   }
-
-  let body: GeminiGenerateContentResponse;
-  try {
-    body = (await response.json()) as GeminiGenerateContentResponse;
-  } catch {
-    return null;
-  }
-
-  const rawText = body.candidates?.[0]?.content?.parts
-    ?.map((part) => part.text ?? '')
-    .join('')
-    .trim();
 
   const normalized = rawText ? normalizeMessage(rawText) : '';
   if (!isReasonableMessage(normalized)) return null;
-  // CODE CHECK, no model: no Telugu script (U+0C00–U+0C7F) + no romanized Telugu.
+  // CODE CHECK, no model: no Telugu script + no romanized Telugu.
   if (!checkEnglish(normalized, MAX_MESSAGE_LENGTH).ok) return null;
   return normalized;
 }
